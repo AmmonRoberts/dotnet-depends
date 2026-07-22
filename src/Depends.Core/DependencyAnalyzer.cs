@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using Buildalyzer;
+using Buildalyzer.Environment;
 using Depends.Core.Extensions;
 using Depends.Core.Graph;
 using Microsoft.Extensions.Logging;
@@ -17,7 +18,6 @@ using NuGet.Versioning;
 using System.Threading.Tasks;
 using NuGet.Resolver;
 using NuGet.Packaging;
-using Microsoft.Build.Construction;
 
 namespace Depends.Core
 {
@@ -30,11 +30,16 @@ namespace Depends.Core
 
         private readonly ILogger _logger;
         private readonly ILoggerFactory _loggerFactory;
+        private readonly string _sdksPath;
 
-        public DependencyAnalyzer(ILoggerFactory loggerFactory)
+        public DependencyAnalyzer(ILoggerFactory loggerFactory, string sdksPath = null)
         {
             _loggerFactory = loggerFactory ?? throw new ArgumentNullException(nameof(loggerFactory));
             _logger = _loggerFactory.CreateLogger(typeof(DependencyAnalyzer));
+            // Path to the .NET SDK's "Sdks" folder (e.g. C:\Program Files\dotnet\sdk\8.0.423\Sdks).
+            // Forced onto each design-time build so the SDK resolver can't drift to a different
+            // (e.g. preview) SDK when the analyzed project has no global.json pinning one.
+            _sdksPath = sdksPath;
         }
 
         public DependencyGraph Analyze(string packageId, string version, string framework)
@@ -168,12 +173,26 @@ namespace Depends.Core
 
             var solutionNode = new SolutionReferenceNode(solution);
             var builder = new DependencyGraph.Builder(solutionNode);
-            foreach (var project in analyzerManager.Projects.Where(p => p.Value.ProjectInSolution.ProjectType == SolutionProjectType.KnownToBeMSBuildFormat))
+            foreach (var project in analyzerManager.Projects.Where(p => IsMSBuildProject(p.Value)))
             {
                 builder = CreateBuilder(project.Value, project.Key, builder, framework);
             }
 
             return builder.Build();
+        }
+
+        // Buildalyzer 9 parses both .sln and .slnx into its own ProjectInfo model.
+        // The legacy ProjectAnalyzer.ProjectInSolution (Microsoft.Build.Construction) is
+        // only populated for .sln, and is null for .slnx - so we can't filter on it.
+        // Buildalyzer already excludes solution folders (their files don't exist on disk),
+        // so treat any entry backed by an MSBuild project file as buildable.
+        private static bool IsMSBuildProject(IProjectAnalyzer projectAnalyzer)
+        {
+            var projectFilePath = projectAnalyzer.ProjectFile?.Path;
+
+            return !string.IsNullOrEmpty(projectFilePath)
+                && File.Exists(projectFilePath)
+                && projectFilePath.EndsWith("proj", StringComparison.OrdinalIgnoreCase);
         }
 
         public DependencyGraph Analyze(string projectPath, string framework = null)
@@ -197,10 +216,28 @@ namespace Depends.Core
             return CreateBuilder(projectAnalyzer, projectPath, null, framework).Build();
         }
 
-        private static DependencyGraph.Builder CreateBuilder(IProjectAnalyzer  projectAnalyzer, string projectPath, DependencyGraph.Builder builder = null, string framework = null)
+        // Build a project's design-time results, forcing the SDK toolset when known so the
+        // SDK resolver can't drift to a different (e.g. preview) SDK.
+        private IAnalyzerResults BuildProject(IProjectAnalyzer projectAnalyzer, string framework)
         {
-            var analyzeResults = string.IsNullOrEmpty(framework) ?
-                projectAnalyzer.Build() : projectAnalyzer.Build(framework);
+            if (string.IsNullOrEmpty(_sdksPath))
+            {
+                return string.IsNullOrEmpty(framework)
+                    ? projectAnalyzer.Build()
+                    : projectAnalyzer.Build(framework);
+            }
+
+            var options = new EnvironmentOptions();
+            options.EnvironmentVariables["MSBuildSDKsPath"] = _sdksPath;
+
+            return string.IsNullOrEmpty(framework)
+                ? projectAnalyzer.Build(options)
+                : projectAnalyzer.Build(framework, options);
+        }
+
+        private DependencyGraph.Builder CreateBuilder(IProjectAnalyzer  projectAnalyzer, string projectPath, DependencyGraph.Builder builder = null, string framework = null)
+        {
+            var analyzeResults = BuildProject(projectAnalyzer, framework);
 
             var analyzerResult = (string.IsNullOrEmpty(framework) ?
                 analyzeResults.FirstOrDefault() : analyzeResults[framework]) ?? throw new InvalidOperationException("Unable to load project.");

@@ -21,7 +21,7 @@ namespace Depends.Core.Extensions
         public static string GetRuntimeIdentifier(this IAnalyzerResult result) =>
             result.GetProperty("RuntimeIdentifier");
 
-        public static IEnumerable<ProjectItem> GetItems(this IAnalyzerResult result, string name) =>
-            result.Items.TryGetValue(name, out var items) ? (IEnumerable<ProjectItem>)items : Enumerable.Empty<ProjectItem>();
+        public static IEnumerable<IProjectItem> GetItems(this IAnalyzerResult result, string name) =>
+            result.Items.TryGetValue(name, out var items) ? items : Enumerable.Empty<IProjectItem>();
     }
 }

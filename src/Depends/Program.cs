@@ -6,6 +6,7 @@ using System.Linq;
 using Depends.Core;
 using Depends.Core.Graph;
 using McMaster.Extensions.CommandLineUtils;
+using Microsoft.Build.Locator;
 using Microsoft.Extensions.Logging;
 using Terminal.Gui;
 
@@ -13,7 +14,49 @@ namespace Depends
 {
     internal class Program
     {
-        public static int Main(string[] args) => CommandLineApplication.Execute<Program>(args);
+        // Path to the selected SDK's "Sdks" folder, forwarded to DependencyAnalyzer so the
+        // design-time build uses this SDK regardless of the analyzed project's location.
+        private static string _sdksPath;
+
+        public static int Main(string[] args)
+        {
+            // Register the .NET SDK's MSBuild toolset before any MSBuild type is loaded
+            // (Buildalyzer / Microsoft.Build.Construction). Without this, SolutionFile.Parse
+            // fails to bind Microsoft.Build.Framework. Must run before GetDependencyGraph is JIT'd.
+            RegisterMSBuild();
+
+            return CommandLineApplication.Execute<Program>(args);
+        }
+
+        private static void RegisterMSBuild()
+        {
+            if (MSBuildLocator.IsRegistered)
+            {
+                return;
+            }
+
+            // RegisterDefaults() picks the highest-versioned SDK installed, which may be a
+            // broken/preview SDK. Prefer a .NET SDK whose major version matches this process's
+            // runtime, so we bind against a compatible (and stable) MSBuild toolset.
+            var runtimeMajor = Environment.Version.Major;
+            var instances = MSBuildLocator.QueryVisualStudioInstances()
+                .Where(i => i.DiscoveryType == DiscoveryType.DotNetSdk)
+                .OrderByDescending(i => i.Version)
+                .ToList();
+
+            var instance = instances.FirstOrDefault(i => i.Version.Major == runtimeMajor)
+                ?? instances.FirstOrDefault();
+
+            if (instance != null)
+            {
+                MSBuildLocator.RegisterInstance(instance);
+                _sdksPath = Path.Combine(instance.VisualStudioRootPath, "Sdks");
+            }
+            else
+            {
+                MSBuildLocator.RegisterDefaults();
+            }
+        }
 
         [Argument(0, Description = "The project file to analyze. If a project file is not specified, Depends searches the current working directory for a file that has a file extension that ends in proj and uses that file.")]
         // ReSharper disable once UnassignedGetOnlyAutoProperty
@@ -67,11 +110,11 @@ namespace Depends
 
             var fileAttributes = File.GetAttributes(Project);
 
-            // If a directory was passed in, search for a .sln or .proj file
+            // If a directory was passed in, search for a .sln, .slnx or .proj file
             if (fileAttributes.HasFlag(FileAttributes.Directory))
             {
                 // Search for solution(s)
-                var solutionFiles = Directory.GetFiles(Project, "*.sln");
+                var solutionFiles = Directory.GetFiles(Project, "*.sln").Concat(Directory.GetFiles(Project, "*.slnx")).ToArray();
                 if (solutionFiles.Length == 1)
                 {
                     Project = Path.GetFullPath(solutionFiles[0]);
@@ -123,13 +166,13 @@ namespace Depends
 
         private DependencyGraph GetDependencyGraph(ILoggerFactory loggerFactory)
         {
-            var analyzer = new DependencyAnalyzer(loggerFactory);
+            var analyzer = new DependencyAnalyzer(loggerFactory, _sdksPath);
             DependencyGraph graph;
             if (!string.IsNullOrEmpty(Package))
             {
                 graph = analyzer.Analyze(Package, Version, Framework);
             }
-            else if (Path.GetExtension(Project).Equals(".sln", StringComparison.OrdinalIgnoreCase))
+            else if (Path.GetExtension(Project).Equals(".sln", StringComparison.OrdinalIgnoreCase) || Path.GetExtension(Project).Equals(".slnx", StringComparison.OrdinalIgnoreCase))
             {
                 graph = analyzer.AnalyzeSolution(Project, Framework);
             }

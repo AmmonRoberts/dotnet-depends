@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFrameworks>net8.0</TargetFrameworks>
+    <TargetFrameworks>net10.0</TargetFrameworks>
     <ToolCommandName>dotnet-depends</ToolCommandName>
     <PackAsTool>True</PackAsTool>
     <OutputType>Exe</OutputType>
@@ -13,13 +13,19 @@
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageProjectUrl>https://github.com/bjorkstromm/depends</PackageProjectUrl>
     <PackageIcon>icon.png</PackageIcon>
+
+    <!-- Disable MSBuildLocator MSBL001 validation - we handle MSBuild assembly exclusion via
+         RemoveMSBuildAssembliesFromOutput target instead of per-package ExcludeAssets. See:
+         https://github.com/microsoft/MSBuildLocator/blob/main/src/MSBuildLocator/build/Microsoft.Build.Locator.targets -->
+    <DisableMSBuildAssemblyCopyCheck>true</DisableMSBuildAssemblyCopyCheck>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.Extensions.Logging.Console" Version="8.0.0" />
-    <PackageReference Include="McMaster.Extensions.CommandLineUtils" Version="4.1.1" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Console" Version="10.0.10" />
+    <PackageReference Include="McMaster.Extensions.CommandLineUtils" Version="5.1.0" />
+    <PackageReference Include="Microsoft.Build.Locator" Version="1.11.2" />
     <PackageReference Include="Terminal.Gui" Version="1.17.1" />
-    <PackageReference Include="MinVer" Version="6.0.0">
+    <PackageReference Include="MinVer" Version="7.0.0">
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers</IncludeAssets>
     </PackageReference>
@@ -32,5 +38,22 @@
   <ItemGroup>
     <None Include="../../media/icon.png" Pack="true" PackagePath="" />
   </ItemGroup>
+
+  <!--
+  MSBuildLocator requires that no MSBuild assemblies ship alongside the app; at
+  runtime it loads the real toolset from the installed .NET SDK. These arrive
+  transitively via Buildalyzer, so strip them from the output and the tool package.
+  https://github.com/microsoft/MSBuildLocator#remarks -->
+  <Target Name="RemoveMSBuildAssembliesFromOutput"
+          AfterTargets="ResolveReferences">
+    <ItemGroup>
+      <ReferenceCopyLocalPaths Remove="@(ReferenceCopyLocalPaths)"
+        Condition="'%(FileName)' == 'Microsoft.Build'
+                or '%(FileName)' == 'Microsoft.Build.Framework'
+                or '%(FileName)' == 'Microsoft.Build.Tasks.Core'
+                or '%(FileName)' == 'Microsoft.Build.Utilities.Core'
+                or '%(FileName)' == 'Microsoft.NET.StringTools'" />
+    </ItemGroup>
+  </Target>
 
 </Project>
